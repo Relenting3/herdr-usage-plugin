@@ -1,0 +1,6 @@
+.DS_Store
+# Written by Claude Code when it loads the mod.
+.claude-plugin/types/
+# Written by Herdr into every mod folder it loads.
+herdr/*/gpui-kit.d.ts
+herdr/*/jsconfig.json

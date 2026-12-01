@@ -1,0 +1,9 @@
+{
+  "name": "herdr-usage",
+  "version": "0.1.0",
+  "description": "Saves each Claude Code session's context % and plan usage (5-hour / weekly) so Herdr's status bar can show them.",
+  "author": {
+    "name": "Paul"
+  },
+  "license": "Apache-2.0"
+}

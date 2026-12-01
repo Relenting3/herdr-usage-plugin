@@ -1,0 +1,16 @@
+{
+  "$schema": "https://www.schemastore.org/claude-code-marketplace.json",
+  "name": "herdr-usage-local",
+  "description": "Personal marketplace for the herdr-usage plugin.",
+  "owner": {
+    "name": "Paul"
+  },
+  "plugins": [
+    {
+      "name": "herdr-usage",
+      "description": "Saves each Claude Code session's context % and plan usage so Herdr's status bar can show them.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}
