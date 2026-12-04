@@ -3,12 +3,14 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, exec, hc, focused, readTextFile, home, checking } from "herdr";
+import { spaces, agents, theme, run, window, keys, exec, hc, focused, readTextFile, home, checking, notify } from "herdr";
 
 // The Claude Code mod herdr-usage (this repository's plugin) keeps each session's latest
 // figures here, with its claude process's pid (claude_pid). Plan limits are per account,
 // so the newest session that reports them wins; context % belongs to the focused pane's session.
 const USAGE_FOLDER = () => `${home()}/.cache/claude-statusline`;
+// Written by ../layout-sync/build_layout.py each time it rebuilds the main-usage layout.
+const LAYOUT_STATUS_FILE = () => `${home()}/.cache/herdr-usage/layout-status.json`;
 const REFRESH_MS = 20000;
 const FOCUS_CHECK_MS = 1000;
 // Live sessions rewrite their file every 30 s, so they are always among the newest.
@@ -53,6 +55,18 @@ async function readPayloads() {
   return payloads;
 }
 
+// The reason the main-usage layout could not follow Herdr's latest main layout, or null.
+// No status file means the layout sync isn't installed, which is not a problem to report.
+async function readLayoutWarning() {
+  try {
+    const status = JSON.parse((await readTextFile(LAYOUT_STATUS_FILE())) ?? "null");
+    return status && status.ok === false ? String(status.message) : null;
+  } catch (error) {
+    console.log(`workspace-status-usage: could not read ${LAYOUT_STATUS_FILE()}: ${error}`);
+    return null;
+  }
+}
+
 // Newest first, so after /clear the session's new id wins over the old one with the same pid.
 function usageFor(payloads, pid) {
   const withLimits = payloads.find((p) => p.rate_limits?.five_hour || p.rate_limits?.seven_day);
@@ -87,10 +101,15 @@ export default class WorkspaceStatus extends View {
     this.address = address;
     const request = ++this.request;
     cx.spawn(async (cx) => {
-      const [pid, payloads] = await Promise.all([foregroundPid(address), readPayloads()]);
+      const [pid, payloads, layoutWarning] = await Promise.all([foregroundPid(address), readPayloads(), readLayoutWarning()]);
       // A newer refresh (another focus change) started meanwhile: its answer is the right one.
       if (request !== this.request) return;
-      const usage = usageFor(payloads, pid);
+      const usage = { ...usageFor(payloads, pid), layoutWarning };
+      // Once per distinct problem, so a lasting one doesn't toast every 20 seconds.
+      if (layoutWarning && layoutWarning !== this.notifiedWarning) {
+        notify({ title: "Usage bar: Herdr's new layout not applied", body: layoutWarning, level: "warning" });
+      }
+      this.notifiedWarning = layoutWarning;
       // Every mod redraw repaints the whole window, so skip it when nothing moved. A window
       // passing its reset time counts as a move: it flips from a percent to "reset".
       const now = Date.now();
@@ -151,6 +170,9 @@ export default class WorkspaceStatus extends View {
       .child(h_flex().gap(6).items_center().child(div().size(6).rounded(3).bg(t.dim)).child(`${list.length} ${list.length === 1 ? "agent" : "agents"}`)
         .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`· ${needs} ${needs === 1 ? "needs" : "need"} you`))))
       .child(div().flex_1())
+      .when(Boolean(this.usage.layoutWarning), el => el.child(div().id("layout-warning").text_color(t.blocked)
+        .on_click(() => notify({ title: "Usage bar: Herdr's new layout not applied", body: this.usage.layoutWarning, level: "warning" }))
+        .child("⚠ layout not updated")))
       .when(Boolean(context), el => el.child(context))
       .when(Boolean(fiveHour), el => el.child(fiveHour))
       .when(Boolean(sevenDay), el => el.child(sevenDay))

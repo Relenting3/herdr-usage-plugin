@@ -31,13 +31,21 @@ claude plugin install herdr-usage@herdr-usage-local
 
 Sessions started after that load it.
 
-**Herdr side**: link the mod into Herdr's mods folder and point the `main` layout's bottom bar at it:
+**Herdr side**: link the mod into Herdr's mods folder, install the layout sync, and switch Herdr to its layout:
 
 ```sh
 ln -s /path/to/herdr-usage-plugin/herdr/workspace-status-usage ~/.config/herdr-app/mods/workspace-status-usage
+sh /path/to/herdr-usage-plugin/herdr/layout-sync/install.sh
+herdr-app do layout.switch '{"name":"main-usage"}'
 ```
 
-Then, in `~/.config/herdr-app/layouts/main.json`, change the `status` block's content from `"mod": "workspace-status"` to `"mod": "workspace-status-usage"`. Herdr applies it at once. To undo, change it back.
+Herdr keeps theme picks and sizes per layout, so `main-usage` starts with the default theme. Pick your theme again after switching (Settings › Look, or `herdr-app do app.theme '{"name":"<theme>"}'` once for the dark half and once for the light half).
+
+Herdr's shipped `main` layout has no status row (since 0.1.19), and Herdr restores it on every update, while a copy of it never gets Herdr's updates. So the bar lives in a layout that is rebuilt instead of copied: `herdr/layout-sync/build_layout.py` reads the shipped `layouts/main.json`, puts the bar (28px) in place of its empty 8px `work-bottom` strip, and writes `layouts/main-usage.json`. A launchd job (`local.herdr-usage.layout-sync`) runs it at login and whenever `main.json` changes, so Herdr's layout updates arrive with the bar still in place. It uses no CPU between runs, writes only `main-usage.json`, keeps the previous one as `main-usage.json.prev`, and rolls back if Herdr reports an error for the new one. Log: `~/Library/Logs/herdr-usage-layout-sync.log`.
+
+If a Herdr update removes or changes the `work-bottom` strip, the script leaves `main-usage.json` as it was, the bar shows **⚠ layout not updated** (click it for the reason), and Herdr shows a warning once. Adjust `SPACER_ID` / `build()` in the script for the new layout, then run it.
+
+To undo: `herdr-app do layout.switch '{"name":"main"}'` and `sh herdr/layout-sync/uninstall.sh`.
 
 ## License
 
