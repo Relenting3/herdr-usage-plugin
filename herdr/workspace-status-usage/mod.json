@@ -3,5 +3,12 @@
   "cloned_from": {
     "name": "workspace-status",
     "version": "0.1.18"
-  }
+  },
+  "palette": [
+    {
+      "title": "Session changes (show/hide)",
+      "command": "workspace-status-usage.toggle-session",
+      "words": "worktree diff claude session changes panel"
+    }
+  ]
 }

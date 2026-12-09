@@ -1,4 +1,5 @@
 import type { EngineInterface, Register, SessionContextUsage, SessionRateLimit } from 'claude-code'
+import { endSessionChanges, followSessionChanges, registerSessionChanges, startSessionChanges } from './session-changes'
 
 // Herdr's bar (the workspace-status-usage mod in ~/.config/herdr-app) reads these files:
 // plan usage from the newest one that has it, and context % from the one whose claude_pid
@@ -89,7 +90,9 @@ function logFailure($: EngineInterface, what: string, error: unknown): void {
   $.ui.log(`herdr-usage: could not ${what} for this session: ${error}`, { to: 'debug' })
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  registerSessionChanges(on, options)
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     try {
@@ -102,6 +105,7 @@ export const register: Register = on => {
     } catch (error) {
       logFailure($, 'remove stale usage files', error)
     }
+    await startSessionChanges($)
     return started
   })
 
@@ -123,6 +127,7 @@ export const register: Register = on => {
     } catch (error) {
       logFailure($, 'save usage after /clear', error)
     }
+    await followSessionChanges($)
     return next(e)
   })
 
@@ -135,6 +140,7 @@ export const register: Register = on => {
     } catch (error) {
       logFailure($, 'remove its usage file', error)
     }
+    await endSessionChanges($)
     return next(e)
   })
 }

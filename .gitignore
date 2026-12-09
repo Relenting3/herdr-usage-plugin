@@ -4,3 +4,5 @@
 # Written by Herdr into every mod folder it loads.
 herdr/*/gpui-kit.d.ts
 herdr/*/jsconfig.json
+# Python bytecode from running the layout builder tests.
+__pycache__/

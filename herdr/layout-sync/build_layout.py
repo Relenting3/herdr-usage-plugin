@@ -4,12 +4,15 @@
 Herdr restores its shipped layouts/main.json on every update, and a copy of it
 (a clone or a -edited file) is never updated. So instead of keeping a copy by hand,
 this script derives one: it reads the shipped main.json, puts the usage bar in place
-of its empty bottom strip, and writes layouts/main-usage.json. A launchd job runs it
+of its empty bottom strip, adds the Session panel (session-changes) beside Files and
+Changes in the right-hand panel, and writes layouts/main-usage.json. A launchd job runs it
 whenever main.json changes, so Herdr's layout updates reach the copy on their own.
 
 It never touches Herdr's own files. When the shipped layout no longer has the
 expected bottom strip, it leaves main-usage.json as it was and writes the reason to
-the status file, which the usage bar shows as a warning.
+the status file, which the usage bar shows as a warning. When only the right-hand
+panel changed shape, it still writes the layout with the bar, leaves the Session panel
+out, and reports that as a warning the same way.
 
 Exit codes: 0 built or already up to date; 1 the shipped layout can't be used (or
 Herdr rejected the result, which was then rolled back); 2 unexpected error.
@@ -38,6 +41,13 @@ USAGE_BLOCK = {
     "type": "block",
     "size": {"px": 28},
     "content": {"mod": "workspace-status-usage"},
+}
+# The right-hand panel's stack of Files and Changes; the Session panel joins it.
+PANEL_STACK_ID = "panel-body"
+SESSION_BLOCK = {
+    "id": "session",
+    "type": "block",
+    "content": {"mod": "session-changes", "props": {"bare": True, "panel": True}},
 }
 # Herdr reloads a saved layout at once; give it a moment before asking for errors.
 RELOAD_WAIT_SECONDS = 2
@@ -76,6 +86,23 @@ def build(shipped):
     index = next(i for i, child in enumerate(built_parent["children"]) if child.get("id") == SPACER_ID)
     built_parent["children"][index] = dict(USAGE_BLOCK)
     return built
+
+
+def add_session_panel(built):
+    """Adds the Session block to the right-hand panel's stack, in place.
+
+    Raises LayoutChanged when the stack is missing, appears more than once, is no
+    longer a stack, or already has a block with the Session block's id.
+    """
+    if find_nodes(built, SESSION_BLOCK["id"]):
+        raise LayoutChanged(f'the shipped layout already has a block with id "{SESSION_BLOCK["id"]}"')
+    matches = find_nodes(built, PANEL_STACK_ID)
+    if len(matches) != 1:
+        raise LayoutChanged(f'expected one "{PANEL_STACK_ID}" stack in the shipped layout, found {len(matches)}')
+    _, stack = matches[0]
+    if stack.get("type") != "stack" or not isinstance(stack.get("children"), list):
+        raise LayoutChanged(f'"{PANEL_STACK_ID}" is no longer a stack of panels')
+    stack["children"].append(json.loads(json.dumps(SESSION_BLOCK)))
 
 
 def write_atomically(path, text):
@@ -129,11 +156,18 @@ def main():
         log(message)
         write_status(False, message, version)
         return 1
+    # The usage bar still follows Herdr's update when only the Session panel can't be placed.
+    session_warning = None
+    try:
+        add_session_panel(built)
+    except LayoutChanged as error:
+        session_warning = f"main-usage was rebuilt for Herdr {version} without the Session panel: {error}"
+        log(session_warning)
 
     text = json.dumps(built, indent=2) + "\n"
     if BUILT_LAYOUT.exists() and BUILT_LAYOUT.read_text() == text:
         log(f"main-usage is already up to date with Herdr {version}'s main layout")
-        write_status(True, "up to date", version)
+        write_status(session_warning is None, session_warning or "up to date", version)
         return 0
 
     if BUILT_LAYOUT.exists():
@@ -150,7 +184,7 @@ def main():
         return 1
 
     log(f"rebuilt main-usage from Herdr {version}'s main layout")
-    write_status(True, "rebuilt", version)
+    write_status(session_warning is None, session_warning or "rebuilt", version)
     return 0
 
 

@@ -1,9 +1,10 @@
 // Based on the workspace-status mod that ships with Herdr (Apache License 2.0).
-// Changed to show the focused Claude Code session's context % and the plan usage.
+// Changed to show the focused Claude Code session's context % and the plan usage, and a
+// toggle for the Session panel (../session-changes) in the right-hand panel.
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, theme, run, window, keys, exec, hc, focused, readTextFile, home, checking, notify } from "herdr";
+import { spaces, agents, theme, run, window, keys, exec, hc, focused, readTextFile, home, checking, notify, layout, nextCommand } from "herdr";
 
 // The Claude Code mod herdr-usage (this repository's plugin) keeps each session's latest
 // figures here, with its claude process's pid (claude_pid). Plan limits are per account,
@@ -15,6 +16,45 @@ const REFRESH_MS = 20000;
 const FOCUS_CHECK_MS = 1000;
 // Live sessions rewrite their file every 30 s, so they are always among the newest.
 const FILES_TO_SCAN = 20;
+
+// The Session panel's block in the right-hand panel stack, added by ../layout-sync/build_layout.py.
+const PANEL_ID = "panel";
+const PANEL_STACK_ID = "panel-body";
+const SESSION_PANEL_ID = "session";
+// Bound in keys.json or the command palette as "workspace-status-usage.toggle-session".
+const TOGGLE_SESSION_COMMAND = "toggle-session";
+
+function findNode(node, id) {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  for (const child of node.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// null when the shown layout has no Session panel (any layout but main-usage).
+function sessionPanelState() {
+  const root = layout();
+  const panel = findNode(root, PANEL_ID), stack = findNode(root, PANEL_STACK_ID);
+  if (!panel || !stack || !findNode(stack, SESSION_PANEL_ID)) return null;
+  return { shown: !panel.hidden && stack.active === SESSION_PANEL_ID };
+}
+
+function toggleSessionPanel() {
+  const state = sessionPanelState();
+  if (!state) {
+    notify({ title: "Session panel", body: "This layout has no Session panel. Switch to main-usage.", level: "warning" });
+    return;
+  }
+  if (state.shown) {
+    run("layout.hide", { id: PANEL_ID });
+    return;
+  }
+  run("layout.select", { stack: PANEL_STACK_ID, child: SESSION_PANEL_ID });
+  run("layout.show", { id: PANEL_ID });
+}
 
 const clock = (epochSeconds, withDay) => {
   const date = new Date(epochSeconds * 1000);
@@ -84,6 +124,13 @@ export default class WorkspaceStatus extends View {
     this.address = null;
     this.request = 0;
     if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === TOGGLE_SESSION_COMMAND) toggleSessionPanel();
+        cx.notify();
+      }
+    });
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, (cx) => {
       if (window()?.visible === false) return;
@@ -164,6 +211,7 @@ export default class WorkspaceStatus extends View {
     const context = this.context(t);
     const fiveHour = this.limit(t, "5h", this.usage.limits?.five_hour, false);
     const sevenDay = this.limit(t, "7d", this.usage.limits?.seven_day, true);
+    const sessionPanel = sessionPanelState();
     return h_flex().size_full().px(14).gap(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
       .child(label(space?.machine ? "server" : "monitor", space?.machine ?? "This computer"))
       .when(Boolean(space?.branch), el => el.child(label("branch", space.branch)))
@@ -176,6 +224,10 @@ export default class WorkspaceStatus extends View {
       .when(Boolean(context), el => el.child(context))
       .when(Boolean(fiveHour), el => el.child(fiveHour))
       .when(Boolean(sevenDay), el => el.child(sevenDay))
+      .when(Boolean(sessionPanel), el => el.child(h_flex().id("session-toggle").gap(5).items_center().cursor_pointer()
+        .text_color(sessionPanel.shown ? t.foreground : t.muted).hover(s => s.text_color(t.foreground))
+        .on_click(() => toggleSessionPanel())
+        .child(svg("mods/changes/changes.svg").size(12)).child("Session")))
       .child(div().id("palette").text_color(t.dim).on_click(() => run("app.palette")).child(this.hint(t)));
   }
 }
