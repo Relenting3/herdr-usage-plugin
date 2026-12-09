@@ -11,6 +11,8 @@ ctx 20%   5h 73% ↻ 19:00   7d 26% ↻ Tue 01:00
 
 The percentages turn yellow at 50% and red at 80%. It reads local files only: no API calls, and nothing is added to the model's context.
 
+It also adds a **Session** panel beside Herdr's Files and Changes that shows the changes of the git checkout the focused Claude session is working in (its worktree, not the folder its terminal started in), with the files that session changed marked. See [Session panel](#session-panel).
+
 ## Session panel
 
 Herdr's Files and Changes panels follow the focused terminal's folder, which for a Claude session is where `claude` started, so a session working in a worktree shows the main checkout there. The **Session** panel follows the session instead:
@@ -20,7 +22,13 @@ Herdr's Files and Changes panels follow the focused terminal's folder, which for
 - **●** marks files this session changed: with Edit/Write, or with a Bash command (`sed -i`, a generator, a migration), found by comparing `git status` before and after the command. Git commands that bring in other work (merge, rebase, pull, checkout, reset, stash, ...) mark nothing. "This session only" hides the rest.
 - On a pane that isn't a Claude session it falls back to the pane's folder, like Changes. It has no commit box: commits go through the session.
 
-Open it with **Session** in the bottom bar, or "Session changes" in the command palette. A key can run `workspace-status-usage.toggle-session` from `keys.json`.
+Open it with **Session** in the bottom bar, or "Session changes" in the command palette. To give it a key, add a line like this to the `global` section of `~/.config/herdr-app/keys.json`:
+
+```json
+"cmd-shift-g": "workspace-status-usage.toggle-session",
+```
+
+Any edit to `keys.json` makes the whole file yours: Herdr then stops adding its new default shortcuts to it on updates.
 
 Cost: each Bash call runs `git status` twice in the session's checkout (about 0.1 to 0.3 s in a large repo); Edit and Write add two quick git lookups.
 
