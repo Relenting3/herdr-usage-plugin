@@ -121,6 +121,16 @@ function paneLocation() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder || null, on };
 }
 
+// The commit to diff "This session only" against: the session's start commit while HEAD still
+// descends from it, the point they share after a rebase, or null (gone, or never saved) for HEAD.
+async function sessionStart(git, startHead) {
+  if (!startHead || !/^[0-9a-f]{40,64}$/.test(startHead)) return null;
+  if ((await git(["cat-file", "-e", `${startHead}^{commit}`])).code !== 0) return null;
+  if ((await git(["merge-base", "--is-ancestor", startHead, "HEAD"])).code === 0) return startHead;
+  const shared = await git(["merge-base", startHead, "HEAD"]);
+  return shared.code === 0 ? shared.stdout.trim() || null : null;
+}
+
 // `git diff --name-status -z`: "X\0path\0" per file.
 function parseNameStatus(stdout) {
   const parts = stdout.split("\0"), files = new Map();
@@ -201,13 +211,19 @@ export default class SessionChanges extends View {
     if (worktrees.length) {
       const sessionId = this.record.session_id;
       const picked = localStorage.getItem(`pick:${sessionId}`);
-      const chosen = worktrees.find(w => w.root === picked) ?? worktrees[0];
-      target = { source: "session", sessionId, root: chosen.root, cwd: chosen.root, on: null, edited: new Set(chosen.edited), worktrees };
+      // Records written before the Claude mod stopped letting a pass through the shared main
+      // checkout make it current can still list it first: prefer the newest checkout with edits.
+      const chosen = worktrees.find(w => w.root === picked) ?? worktrees.find(w => w.edited?.length) ?? worktrees[0];
+      target = {
+        source: "session", sessionId, root: chosen.root, cwd: chosen.root, on: null, edited: new Set(chosen.edited), worktrees,
+        sessionOnly: this.mineOnly, startHead: typeof chosen.start_head === "string" ? chosen.start_head : null,
+      };
     } else {
       const location = paneLocation();
-      target = { source: "pane", root: null, cwd: location.cwd, on: location.on, edited: new Set(), worktrees: [], paneKey: JSON.stringify(location) };
+      target = { source: "pane", root: null, cwd: location.cwd, on: location.on, edited: new Set(), worktrees: [], paneKey: JSON.stringify(location), sessionOnly: false, startHead: null };
     }
-    const key = JSON.stringify([target.source, target.cwd, target.on]);
+    // The base the diff is taken against is part of what is shown: a new one starts a fresh list.
+    const key = JSON.stringify([target.source, target.cwd, target.on, target.sessionOnly, target.startHead]);
     const sameFolder = this.context?.key === key;
     this.target = target;
     if (!sameFolder) {
@@ -215,6 +231,9 @@ export default class SessionChanges extends View {
       this.context = { key, dirty: true, lastRefresh: 0, watch: null };
       this.files = []; this.open = null; this.closed = false; this.setLines([]); this.error = null; this.note = null;
       this.base = null; this.branch = null; this.repoRoot = null;
+      // A refresh still running for the previous folder never clears this (its context is gone),
+      // and while it is set no refresh starts: the panel would sit on "Loading changes…" forever.
+      this.loading = false;
     } else {
       // Only the edited set changed: re-mark the files already listed.
       this.files = this.files.map(file => ({ ...file, mine: target.edited.has(file.path) }));
@@ -266,7 +285,12 @@ export default class SessionChanges extends View {
         this.watch(root, context, cx);
         const hasHead = (await git(["rev-parse", "--verify", "-q", "HEAD"])).code === 0;
         let base = null, baseRef = null;
-        if (hasHead) {
+        if (hasHead && target.sessionOnly) {
+          // Only what this session did: against the commit it found the checkout on, else just
+          // its uncommitted work (records written before start commits were saved).
+          base = await sessionStart(git, target.startHead);
+          if (base) baseRef = "session start";
+        } else if (hasHead) {
           for (const ref of BASE_REFS) {
             const found = await git(["merge-base", "HEAD", ref]);
             if (found.code === 0) { base = found.stdout.trim(); baseRef = ref; break; }
@@ -374,7 +398,7 @@ export default class SessionChanges extends View {
   toggleMineOnly(cx) {
     this.mineOnly = !this.mineOnly;
     localStorage.setItem("mineOnly", String(this.mineOnly));
-    cx.notify();
+    this.retarget(cx);
   }
 
   gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }

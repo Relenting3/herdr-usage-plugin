@@ -3,8 +3,10 @@ import {
   addEdited,
   bringsInOthersWork,
   changedPaths,
+  enterWorktree,
+  needsStartHead,
   parsePorcelain,
-  touchWorktree,
+  withStartHead,
   worktreesFrom,
   type SessionChangesPayload,
   type Snapshot,
@@ -153,12 +155,29 @@ async function sweep($: EngineInterface): Promise<void> {
   }
 }
 
+// The commit the checkout is on, or null before its first commit. Throws only when git can't be
+// started at all.
+async function headOf($: EngineInterface, root: string): Promise<string | null> {
+  const found = await $.process.run(['git', 'rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, timeoutMs: GIT_TIMEOUT_MS })
+  const head = found.stdout.trim()
+  return found.exitCode === 0 && head ? head : null
+}
+
+// Saves the commit a listed checkout was on when the session first came to it. `head` is the one
+// read before a command ran, so a commit the command made still counts as the session's.
+async function noteStartHead($: EngineInterface, root: string, head?: string | null): Promise<void> {
+  if (!state.worktrees.some(record => record.root === root && !record.start_head)) return
+  const startHead = head ?? await headOf($, root)
+  if (startHead) apply($, worktrees => withStartHead(worktrees, root, startHead))
+}
+
 // The session (or subagent) is now working in `folder`: its checkout becomes the current one.
 async function moveTo($: EngineInterface, folder: string): Promise<void> {
   const location = await locate($, folder)
   if (!location) return
   const now = Date.now()
-  apply($, worktrees => touchWorktree(worktrees, location.root, now))
+  apply($, worktrees => enterWorktree(worktrees, location.root, now))
+  await noteStartHead($, location.root)
 }
 
 // Edit, Write and NotebookEdit name their file: mark it, unless git ignores it (a plan in
@@ -172,6 +191,7 @@ async function recordFileEdit($: EngineInterface, filePath: string): Promise<voi
   const path = `${location.prefix}${nameOf(filePath)}`
   const now = Date.now()
   apply($, worktrees => addEdited(worktrees, location.root, [path], now, true))
+  await noteStartHead($, location.root)
 }
 
 function failed(ran: { deny?: unknown; isError?: unknown }): boolean {
@@ -269,11 +289,14 @@ export const registerSessionChanges: Register = on => {
   // people's work. A command that moved the session into another checkout makes that one current.
   on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
     // Inside a subagent's own worktree this is the subagent's folder.
-    let before: { root: string; snapshot: Snapshot } | null = null
+    let before: { root: string; snapshot: Snapshot; head: string | null } | null = null
     if (!e.run_in_background) {
       try {
         const location = await locate($, await $.session.cwd())
-        if (location) before = { root: location.root, snapshot: await snapshot($, location.root) }
+        if (location) {
+          const head = needsStartHead(state.worktrees, location.root) ? await headOf($, location.root) : null
+          before = { root: location.root, snapshot: await snapshot($, location.root), head }
+        }
       } catch (error) {
         logFailure($, 'read git status before a command', error)
       }
@@ -291,7 +314,11 @@ export const registerSessionChanges: Register = on => {
         const current = await snapshot($, root)
         const changed = marking && previous ? changedPaths(previous, current) : []
         const isSessionFolder = root === after?.root
-        apply($, worktrees => addEdited(worktrees, root, changed, now, isSessionFolder))
+        // A command that changed nothing (a lint run, a read) only counts as entering the folder.
+        apply($, worktrees => changed.length > 0
+          ? addEdited(worktrees, root, changed, now, isSessionFolder)
+          : isSessionFolder ? enterWorktree(worktrees, root, now) : worktrees)
+        await noteStartHead($, root, before?.root === root ? before.head : undefined)
       }
     } catch (error) {
       logFailure($, 'compare git status after a command', error)
