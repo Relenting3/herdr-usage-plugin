@@ -17,9 +17,9 @@ It also adds a **Session** panel beside Herdr's Files and Changes that shows the
 
 Herdr's Files and Changes panels follow the focused terminal's folder, which for a Claude session is where `claude` started, so a session working in a worktree shows the main checkout there. The **Session** panel follows the session instead:
 
-- It shows the git checkout the focused Claude session works in now: where it `cd`'d, entered with `EnterWorktree` / `--worktree`, or last edited a file. When the session worked in several, the row under the title lists them (newest first) to pick from.
+- It shows the git checkout the focused Claude session works in now: where it `cd`'d (also when Claude Code undoes the `cd` after the command, as it does outside its working folders), entered with `EnterWorktree` / `--worktree`, or last edited a file. When the session worked in several, the row under the title lists them (newest first) to pick from.
 - It lists the branch's changes since it left `origin/main` (falling back to `origin/master`, `main`, `master`), committed or not, plus untracked files. Files that are fully committed show ✓.
-- **●** marks files this session changed: with Edit/Write, or with a Bash command (`sed -i`, a generator, a migration), found by comparing `git status` before and after the command. Git commands that bring in other work (merge, rebase, pull, checkout, reset, stash, ...) mark nothing. "This session only" hides the rest.
+- **●** marks files this session changed: with Edit/Write, or with a Bash command (`sed -i`, a generator, a migration), found by comparing `git status` before and after the command, in the session's checkout and in up to 4 others the command names (`cd ../wt && ...`, `$W/file`, a path in a script). A command that fails counts too. Git commands that bring in other work (merge, rebase, pull, checkout, reset, stash, ...) mark nothing. "This session only" hides the rest.
 - On a pane that isn't a Claude session it falls back to the pane's folder, like Changes. It has no commit box: commits go through the session.
 
 Open it with **Session** in the bottom bar, or "Session changes" in the command palette. To give it a key, add a line like this to the `global` section of `~/.config/herdr-app/keys.json`:
@@ -30,7 +30,7 @@ Open it with **Session** in the bottom bar, or "Session changes" in the command 
 
 Any edit to `keys.json` makes the whole file yours: Herdr then stops adding its new default shortcuts to it on updates.
 
-Cost: each Bash call runs `git status` twice in the session's checkout (about 0.1 to 0.3 s in a large repo); Edit and Write add two quick git lookups.
+Cost: each Bash call runs `git status` twice in the session's checkout and in each other checkout the command names (about 0.1 to 0.3 s each in a large repo); Edit and Write add two quick git lookups.
 
 ## How it works
 

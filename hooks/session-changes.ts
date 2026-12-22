@@ -6,6 +6,7 @@ import {
   enterWorktree,
   needsStartHead,
   parsePorcelain,
+  pathsInCommand,
   withStartHead,
   worktreesFrom,
   type SessionChangesPayload,
@@ -23,8 +24,12 @@ const STALE_MS = 7 * 24 * 60 * 60 * 1000
 // every Bash call down.
 const MAX_STATS_PER_SNAPSHOT = 500
 const GIT_TIMEOUT_MS = 10_000
+// Checkouts a command names beyond the session's own: each costs two `git status` runs.
+const MAX_NAMED_CHECKOUTS = 4
 
 type Location = { root: string; prefix: string }
+
+type Before = { snapshot: Snapshot; head: string | null }
 
 type TrackerState = {
   sessionId: string | undefined
@@ -61,6 +66,37 @@ async function locate($: EngineInterface, folder: string): Promise<Location | nu
   if (locations.size > 500) locations.clear()
   locations.set(folder, location)
   return location
+}
+
+// The checkout holding `path`, which may not exist yet (a file the command is about to create):
+// its nearest existing folder is looked up instead. Null outside git.
+async function checkoutHolding($: EngineInterface, path: string): Promise<string | null> {
+  for (let folder = path; ; folder = parentOf(folder)) {
+    if (await isFolder($, folder)) return (await locate($, folder))?.root ?? null
+    if (folder === '/') return null
+  }
+}
+
+async function isFolder($: EngineInterface, path: string): Promise<boolean> {
+  try {
+    return (await $.fs.stat(path)).kind === 'dir'
+  } catch {
+    // Missing, or not ours to look at: either way not a folder to run git in.
+    return false
+  }
+}
+
+// The checkouts a command names, and the one its last `cd` leads to. A folder that doesn't exist
+// (a `cd` inside quoted text) leads nowhere.
+async function checkoutsNamed($: EngineInterface, command: string, folder: string): Promise<{ roots: string[]; entered: string | null }> {
+  const home = await $.env.get('HOME')
+  if (!home) throw new Error('HOME is not set')
+  const paths = pathsInCommand(command, folder, home)
+  const found = await Promise.all(paths.named.map(path => checkoutHolding($, path)))
+  const roots = [...new Set(found.filter((root): root is string => root !== null))].slice(0, MAX_NAMED_CHECKOUTS)
+  const target = paths.entered.at(-1)
+  const entered = target && await isFolder($, target) ? (await locate($, target))?.root ?? null : null
+  return { roots, entered }
 }
 
 // `git status` of the checkout plus each changed file's mtime and size.
@@ -284,41 +320,51 @@ export const registerSessionChanges: Register = on => {
     return ran
   })
 
-  // A Bash command may change files too (sed -i, a migration, a generator). Compare the checkout's
-  // git status before and after, and mark what changed, unless the command brings in other
-  // people's work. A command that moved the session into another checkout makes that one current.
+  // A Bash command may change files too (sed -i, a migration, a generator). Compare git status
+  // before and after in the session's checkout and in every checkout the command names, and mark
+  // what changed, unless the command brings in other people's work. The checkout the command works
+  // in, by a `cd` that stayed or one that was undone afterwards, becomes the current one.
   on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
-    // Inside a subagent's own worktree this is the subagent's folder.
-    let before: { root: string; snapshot: Snapshot; head: string | null } | null = null
-    if (!e.run_in_background) {
-      try {
-        const location = await locate($, await $.session.cwd())
-        if (location) {
-          const head = needsStartHead(state.worktrees, location.root) ? await headOf($, location.root) : null
-          before = { root: location.root, snapshot: await snapshot($, location.root), head }
-        }
-      } catch (error) {
-        logFailure($, 'read git status before a command', error)
-      }
+    if (e.run_in_background) return next(e)
+    const before = new Map<string, Before>()
+    let startFolder: string | null = null
+    let startRoot: string | null = null
+    try {
+      // Inside a subagent's own worktree this is the subagent's folder.
+      startFolder = await $.session.cwd()
+      startRoot = (await locate($, startFolder))?.root ?? null
+      const { roots } = await checkoutsNamed($, e.command, startFolder)
+      await Promise.all([...new Set([...(startRoot ? [startRoot] : []), ...roots])].map(async root => {
+        const head = needsStartHead(state.worktrees, root) ? await headOf($, root) : null
+        before.set(root, { snapshot: await snapshot($, root), head })
+      }))
+    } catch (error) {
+      logFailure($, 'read git status before a command', error)
     }
     const ran = await next(e)
-    if (e.run_in_background || failed(ran)) return ran
+    // A command that failed may still have changed files first (an edit, then a failing spec).
+    if (ran.deny !== undefined) return ran
     try {
       await follow($)
-      const after = await locate($, await $.session.cwd())
+      const endFolder = await $.session.cwd()
+      const own = (await locate($, endFolder))?.root ?? null
+      const { entered } = await checkoutsNamed($, e.command, startFolder ?? endFolder)
+      const workingIn = entered ?? own
       const marking = !bringsInOthersWork(e.command)
-      const roots = [...new Set([before?.root, after?.root].filter((root): root is string => Boolean(root)))]
+      // The session's own checkout goes last: once a sibling has changes, a mere stay in this one
+      // doesn't take its place.
+      const roots = [...new Set([...before.keys(), workingIn].filter(root => root !== own)), own].filter((root): root is string => root !== null)
       const now = Date.now()
       for (const root of roots) {
-        const previous = before?.root === root ? before.snapshot : lastSnapshots.get(root)
+        const previous = before.get(root)?.snapshot ?? lastSnapshots.get(root)
         const current = await snapshot($, root)
         const changed = marking && previous ? changedPaths(previous, current) : []
-        const isSessionFolder = root === after?.root
+        // Files changed in a checkout the session doesn't sit in were reached on purpose, by path.
+        const isCurrent = root === workingIn || (root !== own && root !== startRoot)
+        if (changed.length > 0) apply($, worktrees => addEdited(worktrees, root, changed, now, isCurrent))
         // A command that changed nothing (a lint run, a read) only counts as entering the folder.
-        apply($, worktrees => changed.length > 0
-          ? addEdited(worktrees, root, changed, now, isSessionFolder)
-          : isSessionFolder ? enterWorktree(worktrees, root, now) : worktrees)
-        await noteStartHead($, root, before?.root === root ? before.head : undefined)
+        else if (root === workingIn) apply($, worktrees => enterWorktree(worktrees, root, now))
+        await noteStartHead($, root, before.get(root)?.head)
       }
     } catch (error) {
       logFailure($, 'compare git status after a command', error)

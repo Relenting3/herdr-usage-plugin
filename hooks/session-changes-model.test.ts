@@ -1,11 +1,13 @@
 import { expect, test } from 'claude-code/testing'
 import {
+  MAX_NAMED_PATHS,
   MAX_WORKTREES,
   addEdited,
   bringsInOthersWork,
   changedPaths,
   enterWorktree,
   parsePorcelain,
+  pathsInCommand,
   needsStartHead,
   touchWorktree,
   withStartHead,
@@ -139,4 +141,31 @@ test('worktreesFrom keeps only well-formed records', () => {
   expect(worktreesFrom({ worktrees: 'no' })).toEqual([])
   expect(worktreesFrom({ worktrees: [{ root: '/a', last_active: 1, edited: ['x', 3] }, { root: 2 }] }))
     .toEqual([{ root: '/a', last_active: 1, edited: ['x'] }])
+})
+
+const paths = (command: string) => pathsInCommand(command, '/repos/main', '/home/me')
+
+test('pathsInCommand finds where each cd leads', () => {
+  expect(paths('cd /repos/wt/se-1 && bin/rspec').entered).toEqual(['/repos/wt/se-1'])
+  expect(paths('cd ../wt/se-1 && ls').entered).toEqual(['/repos/wt/se-1'])
+  expect(paths('(cd "~/a b" && ls)').entered).toEqual(['/home/me/a b'])
+  expect(paths('cd ../wt; cd se-1; ls').entered).toEqual(['/repos/wt', '/repos/wt/se-1'])
+  expect(paths('cd - && cd "$UNKNOWN" && abcd /x').entered).toEqual([])
+})
+
+test('pathsInCommand follows variables set in the command, and HOME', () => {
+  expect(paths('W=/repos/wt/se-1; cd "$W" && ls').entered).toEqual(['/repos/wt/se-1'])
+  expect(paths("W=/repos/wt/se-1; sed -i '' s/a/b/ ${W}/app/a.rb").named).toContain('/repos/wt/se-1/app/a.rb')
+  expect(paths('cd $HOME/x').entered).toEqual(['/home/me/x'])
+})
+
+test('pathsInCommand finds paths passed as arguments or inside a script, once each', () => {
+  expect(paths('git -C ../wt/se-1 apply /tmp/x.patch; ls ../wt/se-1').named).toEqual(['/repos/wt/se-1', '/tmp/x.patch'])
+  expect(paths("python3 - <<'PY'\nopen('/repos/wt/se-1/a.rb', 'w')\nPY").named).toEqual(['/repos/wt/se-1/a.rb'])
+  expect(paths('git status --short').named).toEqual([])
+})
+
+test('pathsInCommand stops at MAX_NAMED_PATHS', () => {
+  const many = Array.from({ length: MAX_NAMED_PATHS + 5 }, (_, index) => `/p${index}`).join(' ')
+  expect(paths(`ls ${many}`).named.length).toBe(MAX_NAMED_PATHS)
 })

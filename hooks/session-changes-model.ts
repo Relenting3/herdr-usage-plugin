@@ -54,6 +54,53 @@ export function bringsInOthersWork(command: string): boolean {
   return OTHERS_WORK.test(command)
 }
 
+// Folders and files a Bash command names, as absolute paths. A `cd` out of Claude Code's working
+// folders is undone after the command, so the session's folder never shows that the work happened
+// in a sibling worktree: only the command text does.
+export type CommandPaths = {
+  // Where the command's `cd`s lead, in order.
+  entered: string[]
+  // Every path it names, those included.
+  named: string[]
+}
+
+// A long script can hold hundreds of path-like strings, and each one costs a lookup.
+export const MAX_NAMED_PATHS = 20
+
+const WORD = String.raw`"[^"\n]*"|'[^'\n]*'|[^\s;&|()<>"']+`
+const ASSIGNMENT = new RegExp(String.raw`(?:^|[\s;&|(])([A-Za-z_]\w*)=(${WORD})`, 'g')
+const CHANGE_FOLDER = new RegExp(String.raw`(?:^|[\s;&|(])(?:cd|pushd)\s+(?:--\s+)?(${WORD})`, 'g')
+const PATH = /(?:^|[\s"'=(])((?:~|\.\.?)?\/[^\s"'`;&|()<>,:]*)/g
+
+const unquoted = (word: string): string => word.replace(/^(["'])(.*)\1$/, '$2')
+
+function resolvePath(path: string, folder: string, home: string): string {
+  const expanded = path === '~' || path.startsWith('~/') ? `${home}${path.slice(1)}` : path
+  const parts: string[] = []
+  for (const part of (expanded.startsWith('/') ? expanded : `${folder}/${expanded}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+  return `/${parts.join('/')}`
+}
+
+export function pathsInCommand(command: string, folder: string, home: string): CommandPaths {
+  const variables = new Map([['HOME', home]])
+  const expand = (text: string): string =>
+    text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (whole, braced, bare) => variables.get(braced ?? bare) ?? whole)
+  for (const [, name, value] of command.matchAll(ASSIGNMENT)) variables.set(name!, expand(unquoted(value!)))
+  const expanded = expand(command)
+
+  const entered: string[] = []
+  for (const [, word] of expanded.matchAll(CHANGE_FOLDER)) {
+    const target = unquoted(word!)
+    if (target.startsWith('-') || target.includes('$')) continue
+    entered.push(resolvePath(target, entered.at(-1) ?? folder, home))
+  }
+  const mentioned = [...expanded.matchAll(PATH)].map(([, path]) => resolvePath(path!, folder, home))
+  return { entered, named: [...new Set([...entered, ...mentioned])].slice(0, MAX_NAMED_PATHS) }
+}
+
 function sortAndCap(records: WorktreeRecord[]): WorktreeRecord[] {
   return [...records].sort((left, right) => right.last_active - left.last_active).slice(0, MAX_WORKTREES)
 }
